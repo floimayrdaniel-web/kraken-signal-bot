@@ -1,0 +1,59 @@
+# Default: DATABASE_URL points to the existing Supabase project (server-side connection string).
+# For a fully local database: `docker compose --profile localdb up` and use
+# DATABASE_URL=postgresql://signalbot:signalbot@postgres:5432/signalbot
+name: signalbot
+
+x-app: &app
+  build: .
+  image: signalbot:local
+  env_file: .env
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  postgres:
+    profiles: ["localdb"]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: signalbot
+      POSTGRES_PASSWORD: signalbot
+      POSTGRES_DB: signalbot
+    volumes: [pgdata:/var/lib/postgresql/data]
+    ports: ["127.0.0.1:5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U signalbot"]
+      interval: 5s
+      retries: 10
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+
+  api:
+    <<: *app
+    command: ["python", "-m", "signalbot.api"]
+    environment:
+      APP_HOST: 0.0.0.0
+    ports: ["127.0.0.1:8000:8000"]   # never exposed publicly; put a TLS proxy / VPN in front
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health/ready').status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "signalbot.worker"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+volumes:
+  pgdata:
